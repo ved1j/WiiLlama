@@ -10,9 +10,10 @@ A language model that runs natively on a Nintendo Wii. Chat with **Llami**, a ti
 
 ## Features
 
-- **Chat** with [Minueza-32M-Chat](https://huggingface.co/Felladrin/Minueza-32M-Chat), a 32M-parameter Mistral-architecture model with multi-turn memory (1024-token context, KV cache kept between turns). About 6–7 tokens/s.
-- **Story mode** with TinyStories 15M (about 22 tokens/s) or the built-in 260K model.
-- **Int8 weights** with hand-written **paired-single** assembly matmul kernels for the Broadway CPU.
+- **Chat** with [Minueza-32M-Chat](https://huggingface.co/Felladrin/Minueza-32M-Chat), a 32M-parameter Mistral-architecture model with multi-turn memory (1024-token context, KV cache kept between turns). It writes about 10–15 tokens/s and reads your message at about 35 tokens/s (measured in Dolphin; a real Wii may differ). When the memory fills up, only the oldest exchanges are forgotten.
+- **Built-in skills**: sums ("what is 12 times 7?"), the time and date, and which console it is on are answered exactly by ordinary code, because a model this small gets them wrong. These answers are not added to the model's memory.
+- **Story mode** with TinyStories 15M (about 31 tokens/s in Dolphin) or the built-in 260K model.
+- **Int8 weights** with hand-written **paired-single** assembly kernels (four rows at a time) for matmul and attention for the Broadway CPU.
 - **Wii-Menu-style UI**: software renderer with anti-aliased rounded shapes, shadows and a rounded font.
 - **Input**: Wii Remote pointer, GameCube controller, an on-screen keyboard, or a USB keyboard (also works with Dolphin's emulated keyboard).
 
@@ -48,11 +49,20 @@ python3 tools/convert.py tok tokenizer.bin tok32k.bin                           
 
 `tools/gen_fonts.py` regenerates `wii/source/font_data.c` from the M PLUS Rounded 1c TTFs (put them in `fonts/`).
 
+### Tests
+
+```bash
+cc -o skills_test tools/skills_test.c wii/source/skills.c -lm && ./skills_test
+```
+
+Building with `-DAUTOTEST` in `CFLAGS` checks every assembly kernel against plain C at startup and runs a scripted chat, logging to Dolphin's OSREPORT log.
+
 ## Layout
 
 ```
 wii/source/llm.c        inference engine (Q8, RoPE, GQA, SwiGLU, sampling, ChatML chat)
-wii/source/matmul_ps.S  paired-single int8 matmul kernels
+wii/source/matmul_ps.S  paired-single matmul and attention kernels
+wii/source/skills.c     calculator, clock and console answers
 wii/source/gfx.c, ui.c  software renderer and Wii-style UI
 wii/source/main.c       video, input, model loading, app flow
 tools/                  model converter, font generator, host (Mac/PC) test harnesses

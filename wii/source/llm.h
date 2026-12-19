@@ -53,13 +53,15 @@ typedef struct {
 // Multi-turn chat in ChatML (<|im_start|>role\n...<|im_end|>), keeping the KV cache across turns.
 typedef struct {
     int pos;           // tokens already in the KV cache
-    int pending;       // sampled-but-not-yet-forwarded token (-1 none)
     int *hist;         // every token fed so far (for repetition penalty)
     int im_start, im_end;
     const char *system;
     int prefix_len;    // tokens of system prompt + example turns, computed once and reused
     int soft_max;      // after this many reply tokens, stop at the next sentence end (0 = off)
-    void (*progress)(int done, int total);  // optional, called while priming
+    int *turns;        // cache position where each remembered exchange starts
+    int nturns, turn_cap;
+    int forgotten;     // exchanges dropped by the last chat_send to make room
+    void (*progress)(int done, int total);  // optional, called while reading (priming or a message)
 } Chat;
 
 // alloc: allocator for large buffers (KV cache etc). NULL => malloc.
@@ -70,7 +72,10 @@ const char *llm_load(Model *m, uint8_t *buf, size_t len, llm_alloc_fn alloc);
 const char *tok_load(Tokenizer *t, uint8_t *buf, size_t len);
 void sampler_init(Sampler *s, int vocab_size, float temperature, float topp, uint64_t seed);
 
-float *llm_forward(Model *m, int token, int pos);
+float *llm_forward(Model *m, int token, int pos);  // returns the logits for the next token
+void llm_feed(Model *m, int token, int pos);       // same, but skips the (expensive) logits
+// Remove positions [from, to) from the KV cache, sliding [to, end) down to `from`.
+void llm_forget(Model *m, int from, int to, int end);
 void tok_encode(Tokenizer *t, const char *text, int bos, int eos, int *tokens, int *n);
 const char *tok_decode(Tokenizer *t, int prev, int token);
 int sample(Sampler *s, float *logits);
@@ -86,9 +91,13 @@ void chat_reset(Chat *c);
 // strings, NULL-terminated). Runs the model over them once; chat_reset() then rewinds to this
 // point for free because the KV cache for these positions is kept.
 void chat_prime(Chat *c, Model *m, Tokenizer *t, const char *const *examples);
-// Send a user message and stream the reply. Returns tokens generated, or -1 if the context is full
-// (caller should chat_reset and retry).
+// Send a user message and stream the reply. When the context is full the oldest exchanges are
+// forgotten (see Chat.forgotten). Returns tokens generated, 0 if stopped while still reading the
+// message (which is then not remembered), or -1 if the message can never fit.
 int chat_send(Chat *c, Model *m, Tokenizer *t, Sampler *s, const char *msg, int max_new,
               void (*emit)(const char *piece, void *ud), int (*stop)(void *ud), void *ud);
+#ifdef AUTOTEST
+void llm_selftest(void);
+#endif
 
 #endif

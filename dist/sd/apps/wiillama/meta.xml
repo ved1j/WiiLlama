@@ -2,8 +2,8 @@
 <app version="1">
   <name>WiiLlama</name>
   <coder>ved1j &amp; Claude</coder>
-  <version>2.1</version>
-  <release_date>20261119</release_date>
+  <version>2.2</version>
+  <release_date>20261218</release_date>
   <short_description>Chat with Llami, a tiny AI living in your Wii</short_description>
   <long_description>Chat with Llami, powered by Minueza-32M, a 32M-parameter chat language model (Apache-2.0), running natively on the Wii's CPU. Pick a conversation starter or type your own message with the on-screen keyboard or a USB keyboard. Swap model.bin for stories15M.bin to get the story generator instead.</long_description>
 </app>

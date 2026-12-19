@@ -12,6 +12,7 @@
 #include "llm.h"
 #include "gfx.h"
 #include "ui.h"
+#include "skills.h"
 #include "model260k_bin.h"
 #include "tok512_bin.h"
 #include "tok32k_bin.h"
@@ -487,7 +488,7 @@ static const char *const EXAMPLES[] = {
     NULL};
 
 static void prime_progress(int done, int total) {
-    if (done % 4 && done != total) return;
+    if (done % 8 && done != total) return;
     ui_loading("Waking up Llami...", "one-time warm-up", (float)done / total);
     present();
 }
@@ -500,10 +501,11 @@ static void chat_emit(const char *piece, void *ud) {
 #ifdef AUTOTEST
     printf("%s", piece);
 #endif
+    if (!chat_t0) chat_t0 = gettime();  // speed is measured from the first written token
     if ((++chat_ntok & 3) == 0) {
         u32 ms = ticks_to_millisecs(diff_ticks(chat_t0, gettime()));
         char st[48];
-        snprintf(st, sizeof st, "Writing...  %.1f tok/s", ms ? chat_ntok * 1000.0f / ms : 0);
+        snprintf(st, sizeof st, "Writing...  %.1f tok/s", ms ? (chat_ntok - 1) * 1000.0f / ms : 0);
         ui_chat_status(&ui, st, chat_mem());
     }
     present();
@@ -523,17 +525,40 @@ static int chat_stop_cb(void *ud) {
     return chat_stop;
 }
 
+static void chat_reading(int done, int total) {
+    char st[32];
+    snprintf(st, sizeof st, "Reading...  %d%%", done * 100 / total);
+    ui_chat_status(&ui, st, chat_mem());
+    present();
+}
+
+// Calculations, clock and "what console" questions: exact answers from code. They are shown but not put in the
+// model's memory, because a reply like "That's 84." derails the next few answers of a model this small.
+static int chat_skill(const char *msg) {
+    time_t now = time(NULL);
+    char reply[96], st[48];
+    if (!skill_answer(msg, localtime(&now), reply, sizeof reply)) return 0;
+    ui_chat_stream(reply);
+#ifdef AUTOTEST
+    printf("%s [skill]\n", reply);
+#endif
+    ui_chat_set_hover(&ui, H_NONE, 0);
+    snprintf(st, sizeof st, "Built-in skill  |  memory %d%%", (int)(chat_mem() * 100));
+    ui_chat_status(&ui, st, chat_mem());
+    present();
+    return 1;
+}
+
 static void chat_send_ui(const char *msg) {
-    if (chat.pos > m.c.seq_len - 320) {  // running out of context: start over
-        chat_reset(&chat);
-        ui_chat_add(2, "Memory full - starting a fresh conversation.");
-    }
     ui_chat_add(0, msg);
     ui_chat_add(1, "");
     ui_chat_begin(&ui);
     ui_chat_set_hover(&ui, H_NONE, 1);
     ui_chat_status(&ui, "Thinking...", chat_mem());
     present();
+    if (chat_skill(msg)) return;
+    // After a few exchanges the model forgets who it is; with a clean slate it reliably knows.
+    if (asks_about_self(msg)) chat_reset(&chat);
     static u64 seed = 0;
     seed = seed * 6364136223846793005ULL + gettime();
     sampler_init(&sampler, m.c.vocab_size, ui.temp, 0.55f, seed);
@@ -541,19 +566,15 @@ static void chat_send_ui(const char *msg) {
     sampler.rep_penalty = 1.176f;
     chat_ntok = 0;
     chat_stop = 0;
-    chat_t0 = gettime();
+    chat_t0 = 0;
+    chat.progress = chat_reading;
     int n = chat_send(&chat, &m, &tok, &sampler, msg, 140, chat_emit, chat_stop_cb, NULL);
-    if (n < 0) {
-        chat_reset(&chat);
-        ui_chat_add(2, "Memory full - starting a fresh conversation.");
-        chat_t0 = gettime();
-        n = chat_send(&chat, &m, &tok, &sampler, msg, 140, chat_emit, chat_stop_cb, NULL);
-    }
-    if (n <= 0) ui_chat_stream("(no reply)");
-    u32 ms = ticks_to_millisecs(diff_ticks(chat_t0, gettime()));
+    chat.progress = NULL;
+    if (n <= 0) ui_chat_stream(chat_stop ? "(stopped)" : n < 0 ? "(that message is too long for me)" : "(no reply)");
+    u32 ms = chat_t0 ? ticks_to_millisecs(diff_ticks(chat_t0, gettime())) : 0;
     char st[64];
-    snprintf(st, sizeof st, "%.1f tok/s  |  memory %d%%", ms ? (n > 0 ? n : 0) * 1000.0f / ms : 0,
-             (int)(chat_mem() * 100));
+    snprintf(st, sizeof st, chat.forgotten ? "%.1f tok/s  |  forgot oldest" : "%.1f tok/s  |  memory %d%%",
+             ms ? (n - 1) * 1000.0f / ms : 0, (int)(chat_mem() * 100));
 #ifdef AUTOTEST
     printf("\n[%s]\n", st);
 #endif
@@ -660,6 +681,9 @@ int main(int argc, char **argv) {
         mlen = model260k_bin_size;
     }
     const char *err = llm_load(&m, mbuf, mlen, mem2_alloc);
+#ifdef AUTOTEST
+    if (!err) llm_selftest();
+#endif
     if (!err) {
         if (m.c.vocab_size == 512) err = tok_load(&tok, (uint8_t *)tok512_bin, tok512_bin_size);
         else if (m.c.vocab_size == 32000) err = tok_load(&tok, (uint8_t *)tok32k_bin, tok32k_bin_size);
@@ -719,7 +743,11 @@ int main(int argc, char **argv) {
                 chat_reset(&chat);
                 ui_chat_clear();
                 ui.has_chat = 1;
+                chat_send_ui("What is 12 times 7?");
+                u64 tr = gettime();
+                int p0 = chat.pos;
                 chat_send_ui("Hello! Who are you?");
+                printf("turn: %d positions in %u ms\n", chat.pos - p0, (unsigned)ticks_to_millisecs(diff_ticks(tr, gettime())));
                 chat_send_ui("What console are you on?");
                 printf("chat ctx used: %d / %d\n", chat.pos, m.c.seq_len);
                 dump_xfb("chat");

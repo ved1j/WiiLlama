@@ -13,3 +13,4 @@ tools/host_test
 tools/ui_host
 .DS_Store
 __pycache__/
+tools/skills_test
